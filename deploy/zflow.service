@@ -1,0 +1,30 @@
+[Unit]
+Description=ZFlow anonymous market collector
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=8
+
+[Service]
+Type=simple
+User=zflow
+Group=zflow
+WorkingDirectory=/opt/zflow
+EnvironmentFile=/etc/zflow/collector.env
+ExecStart=/opt/zflow/.venv/bin/python -m backend run
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=75
+StateDirectory=zflow
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/zflow
+MemoryHigh=480M
+MemoryMax=640M
+
+[Install]
+WantedBy=multi-user.target
