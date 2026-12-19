@@ -59,6 +59,7 @@ export function api<T>(path:string,init:RequestInit={}):Promise<T>{
  // 后端单查询并发，避免不同面板互相抢占。
  const run=tail.then(async()=>{
   const response=await fetch('/api/v1/'+path,{cache:'no-store',...init})
+  if(response.status===401 && process.env.NEXT_PUBLIC_ZFLOW_READ_ONLY==='1')window.location.replace('/login')
   const body=await response.json().catch(()=>null)
   if(!response.ok||body===null)throw new Error(typeof body?.detail==='string'?body.detail:'请求失败，请检查查询条件及本机 API 连接')
   return body as T
