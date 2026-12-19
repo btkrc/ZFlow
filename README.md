@@ -235,7 +235,9 @@ sudo -u zflow bash deploy/backup.sh /var/lib/zflow/backup-01.sqlite
 (cd frontend && npm run check && npm test && npm run build)
 ```
 
-[产品规格](SPEC.md)记录功能与数据边界，[开发记录](DEVELOPMENT.md)包含测试方法、实测结果和待验证事项。
+## 版本更新
+
+查看[更新日志](CHANGELOG.md)，了解已发布版本的功能和修复，以及尚未发布的变更。
 
 ## 开源协议
 
