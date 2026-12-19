@@ -1,17 +1,17 @@
 export type Side = 'buy'|'sell'
 export type Gap = [number,number|null]
-export type Frame = {ts:number,buy:[string,string][],sell:[string,string][]}
+export type Frame = {until?:number,ts:number,buy:[string,string][],sell:[string,string][]}
 export type Trade = {ts:number,price:string,size:string,value:string,side:Side,large?:boolean,id?:string,maker?:string,taker?:string}
 export type Sample = {ts:number,venue:string,status:string,sequence:number}
 export type Level = {price:string,size:string,total:string,wall:boolean}
 export type Book = {ts:number,buy:Level[],sell:Level[],bid:string,ask:string,spread:string,buy_depth:string,sell_depth:string}
 export type Vol = {count:number,value:string,size:string,large_count:number|null,large_value:string|null}
-export type Terminal = {trades:Trade[],changes:Trade[],samples:Sample[],book:Book|null,limited:boolean,
+export type Terminal = {book_error?:string|null,trades:Trade[],changes:Trade[],samples:Sample[],book:Book|null,limited:boolean,
  flow:{count:number,buy:Vol,sell:Vol,cvd:string,net_quote:string,large_value_share:string|null}|null}
 export type Market = {product:string,last:number|null,state:string,active:boolean,rate:number|null,heartbeat:number|null,gap:[number,string,number|null]|null}
 export type Status = {default_product?:string,collector?:{ts:number,uptime:number,cpu:number|null,memory:number,running:boolean|null}|null,now:number,uptime:number,cpu:number,memory:number,database:number,disk_used:number,disk_total:number,markets:Market[]}
 export type Stats = {minimum?:string,last:string,volume:string,change:string,ts:number,trades:Trade[]}
-export type Result<T> = {minimum?:string,thresholds?:{quantity:string|null,notional:string|null},overlay?:Trade[],limited?:boolean,product:string,start:number,end:number,data:T,integrity:{gaps:{total:number,items:Gap[]},frame_count:number,pending_trade_ids_market:number}}
+export type Result<T> = {minimum?:string,thresholds?:{quantity:string|null,notional:string|null},overlay?:Trade[],limited?:boolean,product:string,start:number,end:number,data:T,integrity:{gaps:{total:number,items:Gap[]},frame_count:number,pending_trade_ids_market:number,l3_attempts:number,l3_received:number}}
 export const displayProduct=(selected:string,configured?:string)=>selected||configured||'BTC-USD'
 export const nav = ['市场终端','做市研究','系统状态']
 export const periods = ['1m','5m','15m','1h','4h','24h','7d','30d'] as const
@@ -25,7 +25,9 @@ export function fmt(n:string|number|null|undefined,digits=8){
   const [whole,frac]=n.split('.')
   return whole.replace(/\B(?=(\d{3})+(?!\d))/g,',')+(frac?'.'+frac:'')
  }
- return Number(n).toLocaleString('en-US',{maximumFractionDigits:digits})
+ const formatted=Number(n).toLocaleString('en-US',{maximumFractionDigits:digits})
+ // 非零值不能在界面中变成零，尤其是小额成交和科学计数法返回值。
+ return (formatted==='0'||formatted==='-0')&&Number(n)!==0?String(n):formatted
 }
 export function interrupted(a:number,b:number,gaps:Gap[]){
  return gaps.some(([from,to])=>from<b&&(to===null||to>a))
@@ -47,6 +49,10 @@ export const query = (params:Record<string,string|number|undefined>)=>{
  const q=new URLSearchParams()
  for(const [k,v] of Object.entries(params))if(v!==''&&v!==undefined)q.set(k,String(v))
  return q.toString()
+}
+export function frameInterval(frames:Frame[]){
+ const spans=frames.slice(1).map((f,i)=>f.ts-frames[i].ts).filter(n=>n>0).sort((a,b)=>a-b)
+ return spans[Math.floor((spans.length-1)/2)]??5
 }
 let tail=Promise.resolve()
 export function api<T>(path:string,init:RequestInit={}):Promise<T>{

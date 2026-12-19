@@ -3,7 +3,7 @@
 import {useCallback,useEffect,useState} from 'react'
 import {api,clock,date,displayProduct,fmt,Frame,nav,periods,query,Result,Stats,Status,Terminal} from './model'
 import {Icon,Logo} from './icons'
-import {Flow,Modal,OrderBook,Picker,SystemPanel,Tape} from './panels'
+import {Flow,Modal,OrderBook,Picker,SystemPanel,Tape,Simulation} from './panels'
 import {Evidence,Research} from './research'
 import Chart from './chart'
 
@@ -25,11 +25,12 @@ export default function Page(){
  },[])
  useEffect(()=>{
   let active=true
-  const poll=()=>api<Status>('system').then(s=>{
+  let pending=false
+  const poll=()=>{if(pending)return;pending=true;return api<Status>('system').then(s=>{
    if(!active)return
    system(s);connection('')
    setProduct(old=>displayProduct(old,s.default_product))
-  }).catch(()=>{if(active)connection('无法连接采集数据库，请检查本机 API 与 ZFLOW_DB')})
+  }).catch(()=>{if(active)connection('无法连接采集数据库，请检查本机 API 与 ZFLOW_DB')}).finally(()=>{pending=false})}
   poll()
   const timer=setInterval(()=>{if(!document.hidden)poll()},10000)
   return ()=>{active=false;clearInterval(timer)}
@@ -37,7 +38,7 @@ export default function Page(){
  const state=status?.markets.find(x=>x.product===product)
  const preview=!!status&&!state&&!end
  const live=!!state?.active&&!end&&!network
- const until=end??(live?status?.now:state?.last?state.last+.001:undefined)
+ const until=end??(live?status?.now:state?.last?state.last:undefined)
  const params=query({product,period,end:until,large_value:large,minimum:min})
  const [base,quote]=product.split('-')
  const choose=(p:string)=>{
@@ -45,23 +46,36 @@ export default function Page(){
   open(false);select(0);setProduct(p);setPage(0);anchor(undefined);stampInput('');seek(-1)
   setMarket(undefined);frames(undefined);setStats(undefined);setUnit(false);setStep('');threshold('');minimum('');refreshAll()
  }
+ const [simulation,simulate]=useState(''),[replayError,reportReplay]=useState('')
+ const enabled=!!product&&!!status&&section===0&&!preview&&!!until
+ const terminalPath='terminal?'+params+'&'+query({step,quote:String(unit),count,limit:100})
+ const replayPath='replay?'+query({product,period,end:until,minimum:min,limit:24,offset:page*24})
  useEffect(()=>{
-  if(!product||!status||section!==0||preview||!until)return
+  fail('');load(false)
+  if(!enabled){setMarket(undefined);return}
   const ctl=new AbortController()
-  const opts={signal:ctl.signal}
   const timer=setTimeout(async()=>{
-   load(true);fail('')
+   load(true)
    try{
-    const a=await api<Result<Terminal>>('terminal?'+params+'&'+query({step,quote:String(unit),count,limit:100}),opts)
-    if(ctl.signal.aborted)return
-    setMarket(a)
-    const b=await api<Result<Frame[]>>('replay?'+params+'&limit=24&offset='+page*24,opts)
-    if(!ctl.signal.aborted){frames({...b,data:[...b.data].reverse()});seek(-1)}
-   }catch(e){if(!ctl.signal.aborted){fail((e as Error).message);frames(undefined);setMarket(undefined)}}
+    const a=await api<Result<Terminal>>(terminalPath,{signal:ctl.signal})
+    if(!ctl.signal.aborted)setMarket(a)
+   }catch(e){if(!ctl.signal.aborted){fail((e as Error).message);setMarket(undefined)}}
    finally{if(!ctl.signal.aborted)load(false)}
   },220)
   return ()=>{clearTimeout(timer);ctl.abort()}
- },[params,section,preview,step,count,unit,page,refresh,!!status,until])
+ },[terminalPath,enabled,refresh])
+ useEffect(()=>{
+  reportReplay('')
+  if(!enabled){frames(undefined);return}
+  const ctl=new AbortController()
+  const timer=setTimeout(async()=>{
+   try{
+    const b=await api<Result<Frame[]>>(replayPath,{signal:ctl.signal})
+    if(!ctl.signal.aborted){frames({...b,data:[...b.data].reverse()});seek(-1)}
+   }catch(e){if(!ctl.signal.aborted){reportReplay((e as Error).message);frames(undefined)}}
+  },220)
+  return ()=>{clearTimeout(timer);ctl.abort()}
+ },[replayPath,enabled,refresh])
  useEffect(()=>{
   setStats(undefined)
   if(!product||!status||(!live&&!preview)||section!==0)return
@@ -104,10 +118,11 @@ export default function Page(){
  </div>
  </section>
  <div className="toolbar">
- <div className="periods">{periods.map((v,i)=><button key={v} className={period===v?'chosen':''} onClick={()=>{range(v);setPage(0);seek(-1)}}>{timeNames[i]}</button>)}</div>
+ <div className="periods">{periods.map((v,i)=><button key={v} className={period===v?'chosen':''} onClick={()=>{range(v);setPage(0);seek(-1);frames(undefined);setMarket(undefined)}}>{timeNames[i]}</button>)}</div>
  <div className="filters">
  <label>大额<input type="number" aria-label="大额报价金额" min="0" placeholder={visible?.thresholds?.notional||quote||'金额'} value={large} onChange={e=>threshold(e.target.value)}/></label>
  <label>最小成交<input type="number" aria-label="最小成交金额" min="0" placeholder={visible?.minimum||stats?.minimum||'0'} value={min} onChange={e=>minimum(e.target.value)}/></label>
+ {section===0&&!preview&&<button className="outline" disabled={!data?.book||loading||!!network} onClick={()=>simulate(params)}>市价模拟</button>}
  <details><summary><Icon name="clock"/>{until?date(until):'查询历史'}<Icon name="down" size={13}/></summary>
  <div className="popover"><label>历史截止时间<input type="datetime-local" step="1" value={stamp} onChange={e=>stampInput(e.target.value)}/></label>
  <button disabled={!stamp} className="outline" onClick={e=>{toHistory(new Date(stamp).getTime()/1000);e.currentTarget.closest('details')!.open=false}}>查询历史</button>
@@ -116,6 +131,9 @@ export default function Page(){
  <button className="square" aria-label="刷新" onClick={refreshAll}><Icon name="refresh"/></button>
  </div></div>
  {section===1?product&&<Research key={product+period+String(end)} params={params} onOrder={inspect}/>:<>
+ {replayError&&<div className="alert">回放加载失败，{replayError}</div>}
+ {data?.book_error&&<div className="alert">{data.book_error}</div>}
+ {visible&&<div className="bar flex-wrap"><span>数据完整性　窗口中断 {visible.integrity.gaps.total} 次　该交易对待补成交号 {visible.integrity.pending_trade_ids_market} 个</span><span>三级快照成功 {visible.integrity.l3_received} / {visible.integrity.l3_attempts}　仅统计已观察数据</span></div>}
  {error&&<div className="alert">{error}</div>}
  {preview?<section className="panel"><h2 className="bar">临时查看，不启动采集</h2><div className="scroll"><table><thead><tr><th>时间</th><th>主动方向</th><th>价格</th><th>数量</th></tr></thead><tbody>{trades.map(t=><tr key={t.id}><td>{clock(t.ts)}</td><td className={t.side}>{t.side==='buy'?'买入':'卖出'}</td><td>{t.price}</td><td>{t.size}</td></tr>)}</tbody></table>{!stats&&<div className="empty">暂无公开行情，请稍后重试</div>}</div></section>:
  <div className="workspace" aria-busy={loading}>
@@ -125,10 +143,11 @@ export default function Page(){
  <Tape data={data} quote={quote} threshold={large||visible?.thresholds?.notional||visible?.thresholds?.quantity||''} onOrder={inspect}/>
  <Flow data={data} base={base} quote={quote}/>
  </div>}
- <footer>{loading?'更新中':statusText}　{visible?'窗口内快照 '+visible.integrity.frame_count+' 帧　中断记录 '+visible.integrity.gaps.total+'　待补成交 '+visible.integrity.pending_trade_ids_market:'仅使用匿名公开行情'}<span>聚合回放仅作用于图表，盘口及统计按窗口展示。</span><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView Lightweight Charts™ Copyright (c) 2026 TradingView, Inc.</a></footer>
+ <footer>{loading?'更新中':statusText}　{visible?'窗口内快照 '+visible.integrity.frame_count+' 帧':'仅使用匿名公开行情'}<span>聚合回放仅作用于图表，盘口及统计按窗口展示。</span><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView Lightweight Charts™ Copyright (c) 2026 TradingView, Inc.</a></footer>
  </>}
  </>}
  </main>
+ {simulation&&<Modal name="市价成交模拟" close={()=>simulate('')}><Simulation params={simulation} base={base} quote={quote}/></Modal>}
  {picker&&<Modal name="市场与监控管理" close={()=>open(false)}><Picker status={status} choose={choose} refresh={refreshAll}/></Modal>}
  {id&&<Modal name="关联订单证据" close={()=>inspect('')}><Evidence id={id} params={params}/></Modal>}
  </div>

@@ -2,6 +2,7 @@
 from collections import OrderedDict
 from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR
 from heapq import nsmallest
+from functools import lru_cache
 import json
 import os
 import shutil
@@ -95,11 +96,11 @@ def aggregate(book,step,quote,count,threshold):
 
 
 def terminal(w,step,quote,count):
-    book = None
+    book = book_error = None
     try:
         stamp,levels = w.latest()
-    except LookupError:
-        pass
+    except LookupError as exc:
+        book_error = str(exc)
     else:
         book = aggregate(levels,step,quote,count,w.threshold)
         bid,ask = (levels[s][0][0] if levels[s] else None for s in ("buy","sell"))
@@ -117,9 +118,11 @@ def terminal(w,step,quote,count):
         """SELECT started,venue_time,status,sequence FROM samples WHERE product=? AND started>=?
         AND started<? ORDER BY started DESC LIMIT 40""",(w.p,w.start,w.end))]
     rows = []
+    scanned = 0
     for tid,stamp,side,p,q,maker,taker in w.c.execute("""SELECT id,ts,taker,price,size,maker_id,taker_id
                 FROM trades WHERE product=? AND ts>=? AND ts<? ORDER BY ts DESC,rowid DESC LIMIT 1001""",
                 (w.p,iso(w.start),iso(int(w.end)+1))):
+        scanned += 1
         ts = epoch(stamp)
         if w.start<=ts<w.end:
             rows.append(dict(id=tid,ts=ts,side=side,price=p,size=q,value=D(p)*D(q),maker=maker,taker=taker,
@@ -129,8 +132,18 @@ def terminal(w,step,quote,count):
         flow = w.order_flow()["filtered"]["fills"]
     except BudgetError:
         pass
-    return dict(book=book,changes=changes,samples=samples,trades=rows[:1000],
-                limited=len(rows)>1000,flow=flow)
+    return dict(book=book,book_error=book_error,changes=changes,samples=samples,trades=rows[:1000],
+                limited=scanned>1000,flow=flow)
+
+
+def top_levels(blob):
+    levels = unpack(blob)
+    return {side:nsmallest(100,levels[side],key=lambda pair:sign*D(pair[0]))
+            for side,sign in (("buy",-1),("sell",1))}
+
+
+# 只复用内容完全一致的已提交帧。压缩键最多约 14 MiB，不缓存完整解压深度。
+cached_levels = lru_cache(maxsize=28)(top_levels)
 
 
 def replay(w):
@@ -139,12 +152,13 @@ def replay(w):
     for ts,blob in w.c.execute("""SELECT ts,levels FROM depth WHERE product=? AND ts>=? AND ts<?
              ORDER BY ts DESC LIMIT ? OFFSET ?""",(w.p,w.start,w.end,min(w.limit,24),w.offset)):
         w.check()
-        levels = unpack(blob)
-        frame = {"ts":ts}
-        for s in ("buy","sell"):
-            sign = -1 if s=="buy" else 1
-            frame[s] = nsmallest(100,levels[s],key=lambda pair:sign*D(pair[0]))
-        result.append(frame)
+        levels = cached_levels(blob) if len(blob)<=512*1024 else top_levels(blob)
+        result.append(dict(ts=ts,**levels))
+    if result:
+        # 较旧页面止于下一帧，避免边界重复。最新页止于查询截止时间。
+        newer = w.c.execute("""SELECT min(ts) FROM depth WHERE product=? AND ts>? AND ts<?""",
+                            (w.p,result[0]["ts"],w.end)).fetchone()[0]
+        result[0]["until"] = newer or w.end
     return result
 
 
@@ -170,12 +184,14 @@ def overlay(w,frames):
     """翻页时只查所选帧区间，避免把窗口末尾的成交画到较早的页面。"""
     if not frames:
         return [],False
-    start,end = frames[-1]["ts"],min(w.end,frames[0]["ts"]+5)
+    start,end = frames[-1]["ts"],frames[0]["until"]
+    scanned = 0
     rows = []
     for tid,stamp,side,p,q in w.c.execute("""SELECT id,ts,taker,price,size
         FROM trades WHERE product=? AND ts>=? AND ts<? ORDER BY ts DESC,rowid DESC LIMIT 1501""",
         (w.p,iso(start),iso(int(end)+1))):
         ts = epoch(stamp)
+        scanned += 1
         if start<=ts<end and D(p)*D(q)>=w.minimum:
             rows.append(dict(ts=ts,id=tid,side=side,price=p,size=q,value=D(p)*D(q),large=w.threshold.matches(D(q),D(p)*D(q))))
-    return rows[:1000],len(rows)>1000
+    return rows[:1000],scanned>1500 or len(rows)>1000

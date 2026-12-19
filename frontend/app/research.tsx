@@ -9,15 +9,16 @@ const views:Record<View,string>={structures:'对称报价',orders:'大单追踪'
 export function Research({params,onOrder}:{params:string,onOrder:(id:string)=>void}){
  const [view,setView]=useState<View>('structures'),[page,setPage]=useState(0),[result,set]=useState<Study>(),[err,fail]=useState('')
  useEffect(()=>{
-  let done=false;fail('');set(undefined)
-  api<Result<Study>>('research?'+params+'&limit=10&offset='+page*10).then(r=>{if(!done)set(r.data)}).catch(e=>{if(!done)fail(e.message)})
-  return ()=>{done=true}
+  const ctl=new AbortController();fail('');set(undefined)
+  const timer=setTimeout(()=>api<Result<Study>>('research?'+params+'&limit=10&offset='+page*10,{signal:ctl.signal})
+   .then(r=>{if(!ctl.signal.aborted)set(r.data)}).catch(e=>{if(!ctl.signal.aborted)fail(e.message)}),220)
+  return ()=>{clearTimeout(timer);ctl.abort()}
  },[params,page])
  const link=(id:string)=><button title={id} className="link" onClick={()=>onOrder(id)}>{id.slice(0,12)}</button>
  return <section className="panel research">
  <div className="bar"><h2>做市行为研究</h2>{result&&<span>有效三级快照 {result.samples} 帧，可比较区间 {result.comparable_intervals} 个</span>}</div>
  <div className="tabs">{Object.entries(views).map(([k,v])=><button key={k} className={view===k?'on':''} onClick={()=>{setView(k as View);setPage(0)}}>{v} {result?.[k as View].total}</button>)}</div>
- <p>{result?.limitation} 大单追踪需设置独立金额阈值。选择订单编号查看关联证据。</p>
+ <p>{result?.limitation} 大单追踪可按数量、金额或同侧深度占比设置阈值。选择订单编号查看关联证据。</p>
  {err?<div className="empty">{err}</div>:!result?<div className="empty">正在读取快照</div>:!result[view].items.length?<div className="empty">{result.samples?empty:'该窗口没有成功的三级快照，无法判断订单行为。'}</div>:result[view].items.map((x,i)=>
  <article key={i}>
  <div className="flex gap-4 items-center flex-wrap"><span className="tag">{x.evidence}</span><b>{x.type||(x.layers?x.layers.length+' 层报价':x.side==='buy'?'买方挂单':'卖方挂单')}</b>{date(x.time??x.first_seen??x.from_time)}{(x.last_seen||x.to_time)?' 至 '+date(x.last_seen??x.to_time):''}

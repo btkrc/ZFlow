@@ -62,7 +62,7 @@ export function OrderBook({book,base,quote,unit,setUnit,step,setStep,count,setCo
   return <div className={'levels '+s}>{levels.map((l,i)=><div key={i} className="level">
    <span className="depthBar" style={{width:100*Number(l.total)/max+'%'}}/>
    <span className={s}>{l.wall&&<i className="wall" title="达到聚合大额阈值"/>}{fmt(l.price)}</span>
-   <span>{fmt(l.size,6)}</span><span>{fmt(l.total,4)}</span></div>)}</div>
+   <span>{fmt(l.size)}</span><span>{fmt(l.total)}</span></div>)}</div>
  }
  return <section className="panel orderbook">
  <div className="bar"><h2><Icon name="book"/>聚合订单簿</h2><select aria-label="盘口数量单位" value={Number(unit)} onChange={e=>setUnit(e.target.value==='1')}><option value={0}>{base}</option><option value={1}>{quote}</option></select></div>
@@ -82,7 +82,7 @@ export function Tape({data,quote,onOrder,threshold}:{data?:Terminal,quote:string
  {tab!==2&&<div className="flex items-center gap-3"><label title="在顶部设置大额金额"><input type="checkbox" disabled={!threshold} checked={!!threshold&&large} onChange={()=>setLarge(!large)}/>仅大额</label><select aria-label="买卖方向" value={side} onChange={e=>setSide(e.target.value)}><option value="">双向</option><option value="buy">买方</option><option value="sell">卖方</option></select></div>}</div>
  <div className="scroll">{tab===2?<table><thead><tr><th>请求时间</th><th>交易所时间</th><th>采样状态</th><th>序列号</th></tr></thead><tbody>{data?.samples.map((s,i)=><tr key={i}><td>{clock(s.ts)}</td><td>{s.venue||'未知'}</td><td>{s.status}</td><td>{s.sequence??'未知'}</td></tr>)}</tbody></table>:
  <table><thead><tr><th>时间</th><th>{tab?'挂单方向':'主动方向'}</th><th>价格 ({quote})</th><th>{tab?'档位总量':'成交数量'}</th><th>金额 ({quote})</th>{!tab&&<th>关联订单</th>}</tr></thead>
- <tbody>{rows.slice(0,100).map((r,i)=><tr key={i}><td>{clock(r.ts)}</td><td className={r.side}>{tab?(r.side==='buy'?'买盘':'卖盘'):sideName[r.side]}</td><td className={r.side}>{fmt(r.price)}</td><td>{fmt(r.size)}</td><td>{fmt(r.value,4)}</td>{!tab&&<td>{r.maker?<button className="link" onClick={()=>onOrder(r.maker!)}>挂单</button>:null} {r.taker?<button className="link" onClick={()=>onOrder(r.taker!)}>主动</button>:null}{!r.maker&&!r.taker&&'缺失'}</td>}</tr>)}</tbody></table>}
+ <tbody>{rows.slice(0,100).map((r,i)=><tr key={i}><td>{clock(r.ts)}</td><td className={r.side}>{tab?(r.side==='buy'?'买盘':'卖盘'):sideName[r.side]}</td><td className={r.side}>{fmt(r.price)}</td><td>{fmt(r.size)}</td><td>{fmt(r.value)}</td>{!tab&&<td>{r.maker?<button className="link" onClick={()=>onOrder(r.maker!)}>挂单</button>:null} {r.taker?<button className="link" onClick={()=>onOrder(r.taker!)}>主动</button>:null}{!r.maker&&!r.taker&&'缺失'}</td>}</tr>)}</tbody></table>}
  {!(tab===2?data?.samples.length:rows.length)&&<div className="empty">{empty}</div>}</div>
  <p>{tab===1?'数量为更新后绝对值，零表示档位消失，原因未知。':tab===2?'采样只反映特定时刻，无法还原逐单生命周期。':'按时间倒序展示至多 100 笔，关联缺失不推断订单 ID。'}</p></section>
 }
@@ -110,4 +110,37 @@ export function SystemPanel({status}:{status:Status}){
  <div className="scroll"><table><thead><tr>{['监控市场','采集状态','WebSocket 心跳','每秒消息','最后写入','最近缺口','恢复时间'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>
  {status.markets.map(m=><tr key={m.product}><td>{m.product}</td><td>{m.state==='paused'?'暂停':m.active?'近期写入':'未见近期写入'}</td><td>{m.heartbeat?clock(m.heartbeat):'近期未见'}</td><td>{fmt(m.rate,2)}</td><td>{date(m.last)}</td><td title={m.gap?.[1]}>{date(m.gap?.[0])}</td><td>{m.gap&&!m.gap[2]?'未恢复':date(m.gap?.[2])}</td></tr>)}</tbody></table></div>
  <p>采集状态依据近 25 秒的检查点和已知中断判断，心跳来自实际记录。采集进程指标为最近一次上报值，旧数据库无记录时显示未知。</p></section>
+}
+
+type Estimate={ts:number,average_price:string|null,filled_base:string,filled_quote:string,remaining:string,
+ sufficient:boolean,impact_vs_best:string|null,levels_used:number,worst_price:string|null,disclaimer:string}
+
+export function Simulation({params,base,quote}:{params:string,base:string,quote:string}){
+ const [side,direction]=useState('buy'),[unit,setUnit]=useState('base'),[amount,input]=useState('')
+ const [estimate,set]=useState<Estimate>(),[busy,wait]=useState(false),[error,fail]=useState('')
+ const calculate=async()=>{
+  wait(true);fail('');set(undefined)
+  try{
+   const r=await api<Result<Estimate>>('simulate?'+params+'&'+query({side,unit,amount}))
+   set(r.data)
+  }catch(e){fail((e as Error).message)}finally{wait(false)}
+ }
+ return <form onSubmit={e=>{e.preventDefault();calculate()}} onChange={()=>{set(undefined);fail('')}}>
+ <p>按打开面板时的查询截止时间模拟，仅使用本市场可见盘口，不会发送交易指令。</p>
+ <fieldset disabled={busy} className="flex flex-wrap gap-2">
+ <select aria-label="模拟方向" value={side} onChange={e=>direction(e.target.value)}><option value="buy">买入</option><option value="sell">卖出</option></select>
+ <select aria-label="模拟单位" value={unit} onChange={e=>setUnit(e.target.value)}><option value="base">数量 ({base})</option><option value="quote">金额 ({quote})</option></select>
+ <input aria-label="模拟输入" placeholder="输入正数" type="number" required min="0" step="any" value={amount} onChange={e=>input(e.target.value)}/>
+ <button className="outline" disabled={!amount||Number(amount)<=0}>{busy?'计算中':'计算模拟结果'}</button>
+ </fieldset>
+ {error&&<p role="alert">{error}</p>}
+ {estimate&&<div role="status">
+ <p>{date(estimate.ts)}　{estimate.sufficient?'可见深度充足':'可见深度不足，剩余 '+fmt(estimate.remaining)+' '+(unit==='base'?base:quote)}</p>
+ <div className="item">预计均价 ({quote})<b>{fmt(estimate.average_price,12)}</b></div>
+ <div className="item">预计成交数量 ({base})<b>{fmt(estimate.filled_base,16)}</b></div>
+ <div className="item">预计成交金额 ({quote})<b>{fmt(estimate.filled_quote,16)}</b></div>
+ <div className="item">消耗档数 / 最差价格<b>{estimate.levels_used} / {fmt(estimate.worst_price)}</b></div>
+ <div className="item">相对最优价冲击<b>{estimate.impact_vs_best==null?'未知':fmt(Number(estimate.impact_vs_best)*100,8)+'%'}</b></div>
+ <p>{estimate.disclaimer}</p></div>}
+ </form>
 }

@@ -85,10 +85,15 @@ class Window:
     def trades(self,paginated=False):
         if self.rows is not None and not paginated:
             return self.rows
+        # 先用覆盖索引判定明显超限的窗口，避免构造五万个最终要丢弃的对象。
+        bounds = (self.p,iso(self.start),iso(int(self.end)+1))
+        if self.c.execute("""SELECT 1 FROM trades WHERE product=? AND ts>=? AND ts<?
+                          LIMIT 1 OFFSET 50000""",bounds).fetchone():
+            raise BudgetError("超过五万笔明细，请缩短范围或使用分钟汇总")
         rows = []
         cursor = self.c.execute("""SELECT id,ts,taker,price,size,maker_id,taker_id,source,missing_link
             FROM trades WHERE product=? AND ts>=? AND ts<? ORDER BY ts, rowid LIMIT 50001""",
-            (self.p,iso(self.start),iso(int(self.end)+1)))
+            bounds)
         for n,(tid,stamp,side,price,size,maker,taker,source,missing) in enumerate(cursor):
             if n>=50000:
                 raise BudgetError("超过五万笔明细，请缩短范围或使用分钟汇总")
@@ -120,8 +125,8 @@ class Window:
         if row is None:
             raise LookupError("窗口内无聚合盘口")
         ts,levels = row
-        if any(a>ts and b is not None and b<self.end for a,b in self.gaps):
-            raise LookupError("最近快照之后发生重连，尚无有效新帧")
+        if any(a>=ts and (b is None or b>ts) for a,b in self.gaps):
+            raise LookupError("盘口发生中断，尚无有效新帧")
         book = AggregatedBook(self.p)
         book.ready = True
         book.levels = {side:dict(values) for side,values in levels.items()}

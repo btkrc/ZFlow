@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+import zlib
 import time
 from typing import Literal
 
@@ -87,6 +88,10 @@ def create_app(path=None):
     @app.exception_handler(LookupError)
     async def unavailable(request,exc):
         return JSONResponse({"detail":str(exc)},404)
+
+    @app.exception_handler(zlib.error)
+    async def damaged(request,exc):
+        return JSONResponse({"detail":"压缩记录损坏，请检查数据并从可信备份恢复"},503)
 
     @app.exception_handler(sqlite3.Error)
     async def database(request,exc):

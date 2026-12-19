@@ -33,6 +33,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS samples(product TEXT, started REAL, reason TEXT,
                     status TEXT, venue_time TEXT, finished REAL, sequence INTEGER, data BLOB);
                 CREATE INDEX IF NOT EXISTS budget ON samples(started);
+                CREATE INDEX IF NOT EXISTS sample_venue ON samples(product,venue_time) WHERE data IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS sample_start ON samples(product,started);
+                CREATE INDEX IF NOT EXISTS gap_start ON gaps(product,start);
                 CREATE TABLE IF NOT EXISTS usage(product TEXT, ts REAL, seconds REAL, messages INTEGER,
                     ws_bytes INTEGER, compressed_bytes INTEGER, levels INTEGER, queue_peak INTEGER,
                     processing_cpu REAL);
@@ -95,6 +98,9 @@ class Store:
 
     def recover_start(self, product):
         with self.db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("""UPDATE samples SET status='服务中断，采样结果未知',finished=?
+                         WHERE product=? AND status='请求中' AND finished IS NULL""",(time.time(),product))
             row = c.execute("SELECT ts FROM checkpoint WHERE product=?", (product,)).fetchone()
             if row:
                 c.execute("INSERT OR IGNORE INTO gaps VALUES (?,?,?,NULL,NULL)",
@@ -131,14 +137,15 @@ class Store:
                         c.execute("INSERT INTO holes VALUES (?,?,?,?,NULL)", (p,a,b,detected))
 
     def save(self, product, rows, frame=None):
-        total = 0
+        # 先压缩有界批次，再取得写锁，避免大快照压缩阻塞其他市场和分钟汇总。
+        if any(e.product != product for _,e in rows):
+            raise ValueError("交易对不符")
+        payloads = [zlib.compress(e.raw.encode(),1) for _,e in rows]
+        blob = pack(frame) if frame is not None else None
+        total = sum(map(len,payloads))
         with self.db() as c:
             c.execute("BEGIN IMMEDIATE")
-            for ts,e in rows:
-                if e.product != product:
-                    raise ValueError("交易对不符")
-                raw = zlib.compress(e.raw.encode(), 1)
-                total += len(raw)
+            for (ts,e),raw in zip(rows,payloads):
                 label = "已验证事实" if e.trade else "快照观察" if e.kind == "snapshot" else "公开消息"
                 c.execute("INSERT INTO events VALUES (?,?,?,?,?,?)",
                           (product,ts,e.sequence,e.kind,label,raw))
@@ -150,8 +157,7 @@ class Store:
                 elif e.kind == "snapshot":
                     c.execute("UPDATE gaps SET recovered=? WHERE product=? AND recovered IS NULL",
                               (ts, product))
-            if frame is not None:
-                blob = pack(frame)
+            if blob is not None:
                 total += len(blob)
                 c.execute("INSERT INTO depth VALUES (?,?,NULL,?)", (product,rows[-1][0],blob))
             c.execute("INSERT OR REPLACE INTO checkpoint VALUES (?,?)", (product,rows[-1][0]))

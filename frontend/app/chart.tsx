@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {Frame,Trade,Gap,clock,fmt,interrupted,pointRange} from './model'
+import {Frame,Trade,Gap,frameInterval,clock,fmt,interrupted,pointRange} from './model'
 import {Icon} from './icons'
 
 function Price({trades,light,gaps}:{trades:Trade[],light:boolean,gaps:Gap[]}){
@@ -36,7 +36,8 @@ function Heat({frames,trades,gaps,zoom,power,walls,light,visible,cut}:{frames:Fr
   const range=pointRange(frames,zoom)
   if(!range)return
   const {hi,lo}=range
-  const start=frames[0].ts,end=frames.at(-1)!.ts+5
+  const span=frameInterval(frames),lastFrame=frames.at(-1)!
+  const start=frames[0].ts,end=lastFrame.until??lastFrame.ts+span
   const digits=Math.min(10,Math.max(2,Math.ceil(-Math.log10((hi-lo)/10))+1))
   const palette=['#20234c','#32327a','#4244a0','#3d63bc','#2589bd','#0cacab','#37c99e','#a4da6b','#f5d85d']
   const paint=()=>{
@@ -53,9 +54,9 @@ function Heat({frames,trades,gaps,zoom,power,walls,light,visible,cut}:{frames:Fr
    const intervals:Gap[]=[...gaps]
    frames.forEach((f,i)=>{
     const until=frames[i+1]?.ts??end
-    if(until-f.ts>10)intervals.push([f.ts+5,until])
+    if(until-f.ts>span*2)intervals.push([f.ts+span,until])
     if(i>cut)return
-    const left=x(f.ts),width=x(Math.min(f.ts+10,until))-left
+    const left=x(f.ts),width=x(Math.min(f.ts+span*2,until))-left
     const bands=new Map<number,number>()
     for(const [price,size] of [...f.buy,...f.sell]){
      const py=Math.floor(y(+price)/4)*4
@@ -112,7 +113,7 @@ function Heat({frames,trades,gaps,zoom,power,walls,light,visible,cut}:{frames:Fr
     const mx=e.offsetX,my=e.offsetY
     const ts=start+mx/right*(end-start),price=hi-my/bottom*(hi-lo)
     const f=active.filter(a=>a.ts<=ts).at(-1)
-    if(!f||mx>right||my>bottom||ts-f.ts>10||interrupted(ts,ts+.001,intervals)){setTip(null);return}
+    if(!f||mx>right||my>bottom||ts-f.ts>span*2||interrupted(ts,ts+.001,intervals)){setTip(null);return}
     const level=[...f.buy,...f.sell].sort((a,b)=>Math.abs(+a[0]-price)-Math.abs(+b[0]-price))[0]
     if(level)setTip({x:Math.max(4,Math.min(w-195,mx+10)),y:Math.max(2,my-45),text:clock(f.ts)+' 最近档 '+level[0]+' 数量 '+fmt(level[1])})
    }
