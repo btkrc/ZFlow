@@ -208,7 +208,15 @@ sudo -u zflow /opt/zflow/manage.sh list
 
 在 `frontend` 目录执行 `npm ci`、`npm run build` 和 `npm start`。独立启动开发服务器可使用 `npm run dev`。本地脚本绑定回环地址。
 
-若将前端部署至 Vercel，将项目根目录设为 `frontend`，构建前设置 `ZFLOW_API_ORIGIN` 为前端服务器可达且受保护的 HTTPS 后端地址，不附加 `/api/v1`。前端托管环境不运行持续采集任务。`dev.sh` 固定使用本机 API。
+若将前端部署至 Vercel，将项目根目录设为 `frontend`，在 Production 环境配置以下服务端变量后重新构建。前端托管环境不运行持续采集任务。
+
+| 变量 | 用途 |
+|---|---|
+| `ZFLOW_API_ORIGIN` | 受保护的 HTTPS 后端根地址，不附加 `/api/v1` |
+| `ZFLOW_WEB_TOKEN` | 由后端认证层签发的独立只读令牌，仅填写原值，不含 `Bearer ` 前缀 |
+| `ZFLOW_VIEW_PASSWORD` | 浏览器登录密码，至少 16 个字符，建议使用随机生成的独立密码。用户名固定为 `zflow` |
+
+两个凭据均应设为敏感变量，不使用 `NEXT_PUBLIC_` 前缀。站点使用 HTTPS 和 HTTP Basic 认证。Next.js 仅代理页面所需的 GET 接口，浏览器不会获得后端令牌。后端入口需另行校验只读令牌并阻止管理路径，仓库自带的本地 API 默认不提供此生产认证层。请勿将管理凭据用于只读代理。`dev.sh` 使用本机回环 API，保留本机管理功能。
 
 ### 备份与恢复
 

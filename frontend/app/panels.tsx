@@ -14,6 +14,7 @@ export function Modal({name,close,children}:{name:string,close:()=>void,children
 }
 
 export function Picker({status,choose,refresh}:{status?:Status,choose:(p:string)=>void,refresh:()=>void}){
+ const readOnly=process.env.NEXT_PUBLIC_ZFLOW_READ_ONLY==='1'
  const [list,setList]=useState<string[]>([]),[search,setSearch]=useState(''),[base,setBase]=useState(''),[quote,setQuote]=useState('')
  const [key,setKey]=useState(''),[msg,setMsg]=useState(''),[busy,setBusy]=useState(false)
  const markets=status?.markets??[]
@@ -43,14 +44,14 @@ export function Picker({status,choose,refresh}:{status?:Status,choose:(p:string)
  <select aria-label="基础资产" value={base} onChange={e=>setBase(e.target.value)}><option value="">全部基础资产</option>{options(0)}</select>
  <select aria-label="报价资产" value={quote} onChange={e=>setQuote(e.target.value)}><option value="">全部报价资产</option>{options(1)}</select>
  <button disabled={busy} className="outline" onClick={fetchList}>更新交易所目录</button></div>
- <p>选择市场查看行情，不会自动添加监控。管理操作需本机授权。</p>
- <input type="password" autoComplete="off" aria-label="本机管理凭据" placeholder="本机管理凭据（仅本次使用）" value={key} onChange={e=>setKey(e.target.value)}/>
+ <p>选择市场查看行情，不会自动添加监控。{readOnly?'当前站点仅供查看。':'管理操作需本机授权。'}</p>
+ {!readOnly&&<input type="password" autoComplete="off" aria-label="本机管理凭据" placeholder="本机管理凭据（仅本次使用）" value={key} onChange={e=>setKey(e.target.value)}/>}
  <p role="status">{msg}</p>
  <div className="scroll">{products.filter(p=>matches(p,search,base,quote)).map(p=>{
  const state=markets.find(m=>m.product===p)?.state
  return <div className="item" key={p}><button className="choose" onClick={()=>choose(p)}>{p}</button><span>{state==='active'?'监控已启用':state?'已暂停':'临时查看'}</span>
- <button disabled={busy||!key} onClick={()=>manage(p,state==='active'?'pause':state?'resume':'add')}>{state==='active'?'暂停':state?'恢复':'添加监控'}</button>
- {state&&<button disabled={busy||!key} onClick={()=>manage(p,'remove')}>移除</button>}</div>
+ {!readOnly&&<button disabled={busy||!key} onClick={()=>manage(p,state==='active'?'pause':state?'resume':'add')}>{state==='active'?'暂停':state?'恢复':'添加监控'}</button>}
+ {!readOnly&&state&&<button disabled={busy||!key} onClick={()=>manage(p,'remove')}>移除</button>}</div>
  })}</div>
  </>
 }
