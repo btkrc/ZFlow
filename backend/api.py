@@ -124,10 +124,10 @@ def create_app(path=None):
         with connect(path) as db:
             yield Window(db,product,start,end,threshold,minimum,bucket,limit,offset)
 
-    def answer(w,data):
+    def answer(w,data,**extra):
         w.check()
         return output(dict(exchange="coinbase",product=w.p,start=w.start,end=w.end,
-                           thresholds=asdict(w.threshold),minimum=w.minimum,data=data,integrity=w.coverage()))
+                           thresholds=asdict(w.threshold),minimum=w.minimum,data=data,integrity=w.coverage(),**extra))
 
     @api.get("/health",summary="本地数据库与采集检查点")
     def health():
@@ -219,13 +219,20 @@ def create_app(path=None):
         return answer(w,dict(**w.order(order_id),raw_events=evidence(w,order_id)))
 
     @api.get("/research",summary="分离快照观察与做市行为候选")
-    def research(view:Literal["all","orders","structures","candidates","disappearances"]="all",w=Depends(window)):
+    def research(view:Literal["all","orders","structures","candidates","disappearances"]="all",
+                 revision:str | None=Query(None,max_length=64),w=Depends(window)):
+        extra = {}
+        if revision is not None:
+            current = w.research_revision(view)
+            if current==revision:
+                return output(dict(unchanged=True))
+            extra["revision"] = current
         data = w.research()
         if view!="all":
             for key in ("orders","structures","candidates","disappearances"):
                 if key!=view:
                     data.pop(key)
-        return answer(w,data)
+        return answer(w,data,**extra)
 
     @api.get("/agent/market",summary="Agent 市场摘要、成交证据、覆盖率和候选依据")
     def agent(w=Depends(window)):
@@ -253,8 +260,10 @@ def create_app(path=None):
 
     @api.get("/terminal",summary="市场终端行情、近期成交与档位更新")
     def dashboard(step:D | None=threshold_param(),quote:bool=False,
-                  count:int=Query(12,ge=1,le=50),w=Depends(window)):
-        return answer(w,terminal(w,step,quote,count))
+                  count:int=Query(12,ge=1,le=50),recent:bool=False,
+                  tape_side:Literal["buy","sell"] | None=None,tape_large:bool=False,
+                  known:str=Query("",max_length=1400,pattern=r"^[0-9,]*$"),w=Depends(window)):
+        return answer(w,terminal(w,step,quote,count,recent,tape_side,tape_large,known))
 
     @api.get("/replay",summary="按时间倒序的聚合回放帧，每页至多 24 帧")
     def playback(w=Depends(window)):

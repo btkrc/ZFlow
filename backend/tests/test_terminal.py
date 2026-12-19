@@ -75,6 +75,31 @@ class TerminalTest(unittest.TestCase):
         self.assertEqual(r["flow"]["count"],0)
         self.assertIsNone(r["trades"][0]["maker"])
 
+    def test_recent_tape_independent_of_flow(self):
+        with self.db.db() as c:
+            c.executemany("INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ((P,str(i),"2025-12-31T23:00:00.000000Z","sell","buy","2","3",
+                  None,None,"rest",1) for i in reversed(range(1,122))))
+            c.executemany("INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ((P,str(i),"2026-01-01T00:00:10.000000Z","buy","sell","1","1",
+                  "m","t","ws",0) for i in range(122,1223)))
+            c.execute("INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (P,"1223","2026-01-01T00:01:00.000000Z","sell","buy","9","3",None,None,"rest",1))
+        r = self.get("terminal",recent=True,tape_side="buy",tape_large=True,large_value=5).json()["data"]
+        self.assertEqual(r["tape_ids"],list(map(str,range(121,21,-1))))
+        self.assertEqual(len(r["trades"]),100)
+        self.assertEqual(r["flow"]["count"],1101)
+        self.assertEqual(r["flow"]["cvd"],"-1101")
+        self.assertEqual(r["flow"],self.get("flow",large_value=5).json()["data"]["filtered"]["fills"])
+        filtered = self.get("terminal",recent=True,minimum=6).json()["data"]
+        self.assertEqual(filtered["tape_ids"],r["tape_ids"])
+        self.assertEqual(filtered["flow"]["count"],0)
+        delta = self.get("terminal",recent=True,minimum=6,known=",".join(r["tape_ids"][1:])).json()["data"]
+        self.assertEqual(delta["tape_ids"],r["tape_ids"])
+        self.assertEqual([t["id"] for t in delta["trades"]],["121"])
+        self.assertEqual(delta["flow"],filtered["flow"])
+        self.assertEqual(self.get("terminal",recent=True,minimum=7).json()["data"]["trades"],[])
+
     def test_runtime(self):
         from backend.runtime import Runtime
         runtime = Runtime()

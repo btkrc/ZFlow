@@ -132,6 +132,33 @@ class API(unittest.TestCase):
         args.update(kw)
         return self.client.get("/api/v1/"+route,params=args)
 
+    def test_research_revision(self):
+        initial = self.get("research",revision="init").json()
+        rev = initial["revision"]
+        with patch("backend.queries.patterns",side_effect=AssertionError("未变化时不应执行分析")):
+            same = self.get("research",revision=rev,end=T+130).json()
+            self.assertEqual(same,{"unchanged":True})
+        expired = self.get("research",revision=rev,start=T+2).json()
+        self.assertEqual(expired["data"]["samples"],0)
+        self.assertNotEqual(expired["revision"],rev)
+        with self.s.db() as db:
+            db.execute("""INSERT INTO samples(product,started,venue_time,sequence,data)
+                VALUES (?,?,?,?,?)""",(P,T+30,"2026-01-01T00:00:30.000000Z",2,pack(snapshot())))
+        changed = self.get("research",revision=rev).json()
+        self.assertEqual(changed["data"]["samples"],2)
+        self.assertEqual(changed["data"]["comparable_intervals"],1)
+        with self.s.db() as db:
+            db.execute("INSERT INTO gaps(product,start,reason,recovered) VALUES (?,?,?,?)",(P,T+8,"测试",T+12))
+        gap = self.get("research",revision=changed["revision"]).json()
+        self.assertEqual(gap["data"]["comparable_intervals"],0)
+        tracked = self.get("research",revision=gap["revision"],large_size=10).json()
+        with self.s.db() as db:
+            db.execute("UPDATE trades SET maker_id='b1' WHERE product=? AND id='3'",(P,))
+        fill = self.get("research",revision=tracked["revision"],large_size=10).json()
+        self.assertNotEqual(fill["revision"],tracked["revision"])
+        self.assertEqual(fill["data"]["orders"]["items"][0]["observed_fill"],"10.01")
+        self.assertNotIn("revision",self.get("research").json())
+
     def test_agent(self):
         a = self.get("agent/market",large_size=90,minimum=2).json()
         self.assertEqual(a["data"]["flow"]["raw"]["fills"]["cvd"],"30.03")
@@ -240,6 +267,10 @@ class API(unittest.TestCase):
                 ((P,str(i),"2026-01-01T00:01:10.000000Z","sell","buy","1","1",
                   None,None,"rest",1) for i in range(10,50011)))
         self.assertEqual(self.get("flow").status_code,413)
+        terminal = self.get("terminal",recent=True).json()["data"]
+        self.assertEqual(len(terminal["trades"]),100)
+        self.assertEqual(terminal["flow"]["count"],50004)
+        self.assertEqual(terminal["flow"]["cvd"],"50031.03")
         with self.s.db() as db:
             while refresh(db):
                 pass

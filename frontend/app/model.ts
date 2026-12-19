@@ -6,7 +6,7 @@ export type Sample = {ts:number,venue:string,status:string,sequence:number}
 export type Level = {price:string,size:string,total:string,wall:boolean}
 export type Book = {ts:number,buy:Level[],sell:Level[],bid:string,ask:string,spread:string,buy_depth:string,sell_depth:string}
 export type Vol = {count:number,value:string,size:string,large_count:number|null,large_value:string|null}
-export type Terminal = {book_error?:string|null,trades:Trade[],changes:Trade[],samples:Sample[],book:Book|null,limited:boolean,
+export type Terminal = {tape_ids?:string[],latest?:Pick<Trade,'id'|'ts'|'price'|'side'>|null,book_error?:string|null,trades:Trade[],changes:Trade[],samples:Sample[],book:Book|null,limited:boolean,
  flow:{count:number,buy:Vol,sell:Vol,cvd:string,net_quote:string,large_value_share:string|null}|null}
 export type Market = {product:string,last:number|null,state:string,active:boolean,rate:number|null,heartbeat:number|null,gap:[number,string,number|null]|null}
 export type Status = {default_product?:string,collector?:{ts:number,uptime:number,cpu:number|null,memory:number,running:boolean|null}|null,now:number,uptime:number,cpu:number,memory:number,database:number,disk_used:number,disk_total:number,markets:Market[]}
@@ -58,6 +58,7 @@ let tail=Promise.resolve()
 export function api<T>(path:string,init:RequestInit={}):Promise<T>{
  // 后端单查询并发，避免不同面板互相抢占。
  const run=tail.then(async()=>{
+  init.signal?.throwIfAborted()
   const response=await fetch('/api/v1/'+path,{cache:'no-store',...init})
   if(response.status===401 && process.env.NEXT_PUBLIC_ZFLOW_READ_ONLY==='1')window.location.replace('/login')
   const body=await response.json().catch(()=>null)
@@ -66,4 +67,55 @@ export function api<T>(path:string,init:RequestInit={}):Promise<T>{
  })
  tail=run.then(()=>{},()=>{})
  return run
+}
+
+// 后端给出完整倒序 ID，浏览器只缓存本次查询仍有效的记录。
+export function mergeTape(previous:Trade[],incoming:Trade[],ids:string[]){
+ const byId=new Map([...previous,...incoming].map(t=>[t.id,t]))
+ return [...new Set(ids)].slice(0,100).map(id=>{
+  const trade=byId.get(id)
+  if(!trade)throw new Error('成交明细不完整，请重新加载')
+  return trade
+ })
+}
+export function knownTrades(rows:Trade[]){
+ // 缺少订单关联时允许后续更新补全，控制编码后的请求长度。
+ const ids=rows.filter(t=>t.id&&/^\d+$/.test(t.id)&&t.maker&&t.taker)
+  .map(t=>t.id).join(',')
+ return ids.length<=1400?ids:ids.slice(0,ids.lastIndexOf(',',1400))
+}
+export function readWindow(search:string){
+ const q=new URLSearchParams(search)
+ const numeric=(key:string)=>{const v=q.get(key)??'';return /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v)&&Number.isFinite(Number(v))?v:''}
+ const period=periods.find(p=>p===q.get('period'))??'5m'
+ const side=q.get('side')
+ const end=Number(numeric('end'))
+ return {period,side:side==='buy'||side==='sell'?side:'',only:q.get('only')==='1',
+  min:numeric('minimum'),large:numeric('large_value'),end:end>0&&end<=4102444800?end:undefined}
+}
+
+// 延迟首轮以合并快速输入与开发模式重复挂载。间隔为零时只执行一次。
+export function pollVisible(run:(signal:AbortSignal)=>Promise<void>,interval:number,delay=0){
+ const ctl=new AbortController()
+ let timer:ReturnType<typeof setTimeout>,pending=false,again=false,started=false
+ const schedule=(ms:number)=>{clearTimeout(timer);timer=setTimeout(tick,ms)}
+ async function tick(){
+  if(document.hidden||ctl.signal.aborted)return
+  if(pending){again=true;return}
+  pending=true;started=true;again=false
+  const start=Date.now()
+  try{await run(ctl.signal)}
+  finally{
+   pending=false
+   if(!ctl.signal.aborted&&!document.hidden&&(interval||again))
+    schedule(again?0:Math.max(0,interval-(Date.now()-start)))
+  }
+ }
+ function visibility(){
+  clearTimeout(timer)
+  if(!document.hidden&&(interval||!started))schedule(0)
+ }
+ document.addEventListener('visibilitychange',visibility)
+ if(!document.hidden)schedule(delay)
+ return ()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);ctl.abort()}
 }

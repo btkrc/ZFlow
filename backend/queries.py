@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal as D, getcontext
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -188,6 +189,36 @@ class Window:
             t = epoch(stamp)
             if self.start<=t<self.end:
                 yield t,seq,unpack(blob)
+
+    def research_revision(self,view):
+        """按实际输入检查变化，忽略系统时钟、心跳及聚合盘口更新。"""
+        digest = hashlib.sha256()
+        def add(row):
+            digest.update(repr(row).encode())
+        add((self.p,self.threshold,view,self.limit,self.offset))
+        stamps = []
+        # 已完成快照只追加，只查元数据，不解压订单簿。
+        for row in self.c.execute("""SELECT rowid,venue_time,sequence FROM samples
+                WHERE product=? AND data IS NOT NULL AND venue_time>=? AND venue_time<?
+                ORDER BY venue_time LIMIT 101""",(self.p,iso(self.start),iso(int(self.end)+1))):
+            ts = epoch(row[1])
+            if self.start<=ts<self.end:
+                stamps.append(ts)
+                add(row)
+        if len(stamps)>1:
+            add([gap for gap in self.gaps if gap[0]<=stamps[-1] and
+                 (gap[1] is None or gap[1]>=stamps[0])])
+        if stamps and self.threshold.enabled(True):
+            # 只跟踪首帧之后有挂单关联的成交，覆盖迟到写入及订单关联补全。
+            for n,row in enumerate(self.c.execute("""SELECT ts,id,maker_id,size FROM trades
+                    WHERE product=? AND ts>=? AND ts<? AND maker_id IS NOT NULL
+                    ORDER BY ts,rowid LIMIT 50001""",(self.p,iso(stamps[0]),iso(int(self.end)+1)))):
+                if n>=50000:
+                    raise BudgetError("超过五万笔明细，请缩短范围或使用分钟汇总")
+                if stamps[0]<=epoch(row[0])<self.end:
+                    add(row)
+        self.check()
+        return digest.hexdigest()
 
     def research(self):
         result = patterns(self.samples(),self.trades(),self.threshold,self.gaps)

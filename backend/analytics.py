@@ -28,27 +28,49 @@ def ratio(a, b):
     return a/b if b else None
 
 
-def summarize(items, threshold, seconds):
-    result = {}
+def summarize(items, threshold, seconds, *, fills=False):
+    """逐笔累加，终端汇总可直接消费游标，不保留整个窗口。"""
     large = threshold.enabled()
+    result = {s:dict(count=0,size=D(0),value=D(0),large_count=0 if large else None,
+                     large_size=D(0) if large else None,large_value=D(0) if large else None)
+              for s in SIDES}
     distribution = Counter()
-    for side in SIDES:
-        rows = [r for r in items if r["side"] == side]
-        big = [r for r in rows if threshold.matches(r["size"],r["value"])]
-        result[side] = dict(count=len(rows),size=sum((r["size"] for r in rows),D(0)),
-                            value=sum((r["value"] for r in rows),D(0)),
-                            large_count=len(big) if large else None,
-                            large_size=sum((r["size"] for r in big),D(0)) if large else None,
-                            large_value=sum((r["value"] for r in big),D(0)) if large else None)
+    moves = {s:D(0) for s in SIDES}
+    steps = Counter()
+    first = previous = None
+    missing_maker = missing_taker = 0
     for r in items:
-        # 按报价资产名义金额的十进制数量级分箱。
+        side = r["side"]
+        total = result[side]
+        total["count"] += 1
+        total["size"] += r["size"]
+        total["value"] += r["value"]
+        if large and threshold.matches(r["size"],r["value"]):
+            total["large_count"] += 1
+            total["large_size"] += r["size"]
+            total["large_value"] += r["value"]
         distribution[str(r["value"].adjusted())] += 1
+        if fills:
+            if previous is None:
+                first = r["price"]
+            else:
+                moves[side] += (r["price"]-previous)/previous
+                steps[side] += 1
+            previous = r["price"]
+            missing_maker += not r["maker_id"]
+            missing_taker += not r["taker_id"]
     buy,sell = result["buy"],result["sell"]
-    total = buy["value"]+sell["value"]
-    result.update(count=len(items), frequency_hz=D(len(items))/seconds,
-                  cvd=buy["size"]-sell["size"], net_quote=buy["value"]-sell["value"],
-                  large_value_share=ratio(buy["large_value"]+sell["large_value"],total) if large else None,
+    count = buy["count"]+sell["count"]
+    result.update(count=count,frequency_hz=D(count)/seconds,
+                  cvd=buy["size"]-sell["size"],net_quote=buy["value"]-sell["value"],
+                  large_value_share=ratio(buy["large_value"]+sell["large_value"],buy["value"]+sell["value"]) if large else None,
                   distribution=dict(distribution))
+    if fills:
+        result.update(price_change=previous-first if count>1 else None,
+                      missing_maker=missing_maker,missing_taker=missing_taker)
+        for side in SIDES:
+            total = result[side]
+            total.update(mean_move_vs_previous=ratio(moves[side],steps[side]),vwap=ratio(total["value"],total["size"]))
     return result
 
 
@@ -67,16 +89,7 @@ def flow(trades, threshold, minimum, seconds, bucket):
                     raise ValueError("同一主动订单方向冲突")
                 g["size"] += r["size"]
                 g["value"] += r["value"]
-        fills = summarize(rows,threshold,seconds)
-        fills["price_change"] = rows[-1]["price"]-rows[0]["price"] if len(rows)>1 else None
-        moves = {s:[] for s in SIDES}
-        for prev,r in zip(rows,rows[1:]):
-            moves[r["side"]].append((r["price"]-prev["price"])/prev["price"])
-        for s in SIDES:
-            fills[s]["mean_move_vs_previous"] = ratio(sum(moves[s],D(0)),len(moves[s]))
-            fills[s]["vwap"] = ratio(fills[s]["value"],fills[s]["size"])
-        fills["missing_maker"] = sum(not r["maker_id"] for r in rows)
-        fills["missing_taker"] = sum(not r["taker_id"] for r in rows)
+        fills = summarize(rows,threshold,seconds,fills=True)
         return dict(fills=fills, active_orders=summarize(list(groups.values()),threshold,seconds),
                     series=[dict(start=k,cvd=v) for k,v in points.items()])
     raw = calculate(trades)

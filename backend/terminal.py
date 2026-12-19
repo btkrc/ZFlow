@@ -2,6 +2,7 @@
 from collections import OrderedDict
 from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR
 from heapq import nsmallest
+from itertools import islice
 from functools import lru_cache
 import json
 import os
@@ -9,9 +10,10 @@ import shutil
 import time
 import zlib
 
+from .analytics import summarize
 from .coinbase import Coinbase
 from .runtime import process_memory
-from .queries import BudgetError, connect, epoch, iso, unpack
+from .queries import connect, epoch, iso, unpack
 
 START = time.monotonic()
 _cpu = (START,time.process_time())
@@ -95,7 +97,34 @@ def aggregate(book,step,quote,count,threshold):
     return output
 
 
-def terminal(w,step,quote,count):
+def terminal_trades(w,recent=False,side=None,large=False):
+    # 明细只限制截止时间，汇总严格使用选定范围。按数值成交号处理同一时间的成交。
+    order = "ts DESC,length(id) DESC,id DESC" if recent else "ts,length(id),id"
+    bounds = (w.p,"" if recent else iso(w.start),iso(int(w.end)+1))
+    cursor = w.c.execute("""SELECT id,ts,taker,price,size,maker_id,taker_id FROM trades
+        WHERE product=? AND ts>=? AND ts<? ORDER BY """+order,bounds)
+    for i,(tid,stamp,direction,p,q,maker,taker) in enumerate(cursor):
+        if i%512==0:
+            w.check()
+        if side and direction!=side:
+            continue
+        price,size = D(p),D(q)
+        value = price*size
+        if value<w.minimum:
+            continue
+        ts = epoch(stamp)
+        if ts>=w.end or (not recent and ts<w.start):
+            continue
+        if recent:
+            big = w.threshold.matches(size,value)
+            if large and w.threshold.enabled() and not big:
+                continue
+            yield dict(id=tid,ts=ts,side=direction,price=p,size=q,value=value,maker=maker,taker=taker,large=big)
+        else:
+            yield dict(side=direction,price=price,size=size,value=value,maker_id=maker,taker_id=taker)
+
+
+def terminal(w,step,quote,count,recent=False,tape_side=None,tape_large=False,known=""):
     book = book_error = None
     try:
         stamp,levels = w.latest()
@@ -117,6 +146,24 @@ def terminal(w,step,quote,count):
     samples = [dict(ts=t,venue=v,status=s,sequence=n) for t,v,s,n in w.c.execute(
         """SELECT started,venue_time,status,sequence FROM samples WHERE product=? AND started>=?
         AND started<? ORDER BY started DESC LIMIT 40""",(w.p,w.start,w.end))]
+    flow = summarize(terminal_trades(w),w.threshold,D(str(w.end-w.start)),fills=True)
+    result = dict(book=book,book_error=book_error,changes=changes,samples=samples,flow=flow)
+    if recent:
+        rows = list(islice(terminal_trades(w,True,tape_side,tape_large),100))
+        seen = set(known.split(","))
+        # 行情栏的最近价不应跟随明细方向或金额筛选变化。
+        latest = None
+        for tid,stamp,side,price in w.c.execute("""SELECT id,ts,taker,price FROM trades
+                WHERE product=? AND ts<? ORDER BY ts DESC,length(id) DESC,id DESC""",
+                (w.p,iso(int(w.end)+1))):
+            ts = epoch(stamp)
+            if ts<w.end:
+                latest = dict(id=tid,ts=ts,side=side,price=price)
+                break
+        # 完整序列覆盖迟到补偿和过期记录，正文只发送客户端缺少的成交。
+        return dict(result,latest=latest,tape_ids=[r["id"] for r in rows],limited=False,
+                    trades=[r for r in rows if r["id"] not in seen])
+    # 保留旧客户端的窗口明细。
     rows = []
     scanned = 0
     for tid,stamp,side,p,q,maker,taker in w.c.execute("""SELECT id,ts,taker,price,size,maker_id,taker_id
@@ -127,13 +174,7 @@ def terminal(w,step,quote,count):
         if w.start<=ts<w.end:
             rows.append(dict(id=tid,ts=ts,side=side,price=p,size=q,value=D(p)*D(q),maker=maker,taker=taker,
                              large=w.threshold.matches(D(q),D(p)*D(q))))
-    flow = None
-    try:
-        flow = w.order_flow()["filtered"]["fills"]
-    except BudgetError:
-        pass
-    return dict(book=book,book_error=book_error,changes=changes,samples=samples,trades=rows[:1000],
-                limited=scanned>1000,flow=flow)
+    return dict(result,trades=rows[:1000],limited=scanned>1000)
 
 
 def top_levels(blob):

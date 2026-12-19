@@ -76,16 +76,16 @@ export function OrderBook({book,base,quote,unit,setUnit,step,setStep,count,setCo
  </section>
 }
 
-export function Tape({data,quote,onOrder,threshold}:{data?:Terminal,quote:string,onOrder:(id:string)=>void,threshold:string}){
- const [tab,setTab]=useState(0),[side,setSide]=useState(''),[large,setLarge]=useState(false)
+export function Tape({data,quote,onOrder,threshold,side,setSide,large,setLarge}:{side:string,setSide:(s:string)=>void,large:boolean,setLarge:(v:boolean)=>void,data?:Terminal,quote:string,onOrder:(id:string)=>void,threshold:string}){
+ const [tab,setTab]=useState(0)
  const rows:Trade[]=(tab===0?data?.trades:data?.changes)?.filter(t=>(!side||side===t.side)&&(!large||!threshold||t.large))??[]
  return <section className="panel tape"><div className="bar flex-wrap"><div className="tabs">{['成交明细','档位更新','三级采样'].map((x,i)=><button key={x} onClick={()=>setTab(i)} className={tab===i?'on':''}>{x}</button>)}</div>
  {tab!==2&&<div className="flex items-center gap-3"><label title="在顶部设置大额金额"><input type="checkbox" disabled={!threshold} checked={!!threshold&&large} onChange={()=>setLarge(!large)}/>仅大额</label><select aria-label="买卖方向" value={side} onChange={e=>setSide(e.target.value)}><option value="">双向</option><option value="buy">买方</option><option value="sell">卖方</option></select></div>}</div>
  <div className="scroll">{tab===2?<table><thead><tr><th>请求时间</th><th>交易所时间</th><th>采样状态</th><th>序列号</th></tr></thead><tbody>{data?.samples.map((s,i)=><tr key={i}><td>{clock(s.ts)}</td><td>{s.venue||'未知'}</td><td>{s.status}</td><td>{s.sequence??'未知'}</td></tr>)}</tbody></table>:
  <table><thead><tr><th>时间</th><th>{tab?'挂单方向':'主动方向'}</th><th>价格 ({quote})</th><th>{tab?'档位总量':'成交数量'}</th><th>金额 ({quote})</th>{!tab&&<th>关联订单</th>}</tr></thead>
- <tbody>{rows.slice(0,100).map((r,i)=><tr key={i}><td>{clock(r.ts)}</td><td className={r.side}>{tab?(r.side==='buy'?'买盘':'卖盘'):sideName[r.side]}</td><td className={r.side}>{fmt(r.price)}</td><td>{fmt(r.size)}</td><td>{fmt(r.value)}</td>{!tab&&<td>{r.maker?<button className="link" onClick={()=>onOrder(r.maker!)}>挂单</button>:null} {r.taker?<button className="link" onClick={()=>onOrder(r.taker!)}>主动</button>:null}{!r.maker&&!r.taker&&'缺失'}</td>}</tr>)}</tbody></table>}
+ <tbody>{rows.slice(0,100).map((r,i)=><tr key={r.id??i}><td>{tab?clock(r.ts):date(r.ts)}</td><td className={r.side}>{tab?(r.side==='buy'?'买盘':'卖盘'):sideName[r.side]}</td><td className={r.side}>{fmt(r.price)}</td><td>{fmt(r.size)}</td><td>{fmt(r.value)}</td>{!tab&&<td>{r.maker?<button className="link" onClick={()=>onOrder(r.maker!)}>挂单</button>:null} {r.taker?<button className="link" onClick={()=>onOrder(r.taker!)}>主动</button>:null}{!r.maker&&!r.taker&&'缺失'}</td>}</tr>)}</tbody></table>}
  {!(tab===2?data?.samples.length:rows.length)&&<div className="empty">{empty}</div>}</div>
- <p>{tab===1?'数量为更新后绝对值，零表示档位消失，原因未知。':tab===2?'采样只反映特定时刻，无法还原逐单生命周期。':'按时间倒序展示至多 100 笔，关联缺失不推断订单 ID。'}</p></section>
+ <p>{tab===1?'数量为更新后绝对值，零表示档位消失，原因未知。':tab===2?'采样只反映特定时刻，无法还原逐单生命周期。':'截止时刻前最近 100 笔符合条件的成交，不受分析周期限制。订单关联缺失不推断。'}</p></section>
 }
 
 export function Flow({data,base,quote}:{data?:Terminal,base:string,quote:string}){
@@ -100,7 +100,7 @@ export function Flow({data,base,quote}:{data?:Terminal,base:string,quote:string}
  <div className="item">主动成交净差额<b>{fmt(f.net_quote,4)} {quote}</b></div>
  <div className="item">大额买入 / 卖出<b>{f.buy.large_count==null?'未设置阈值':f.buy.large_count+' / '+f.sell.large_count+' 笔'}</b></div>
  <div className="item">大额成交额占比<b>{f.large_value_share==null?'未设置阈值':fmt(+f.large_value_share*100,2)+'%'}</b></div>
- <p>仅已观察成交，净差额不代表外部资金流。</p></div>:<div className="empty">{data&&!f?'超出明细预算，请缩短窗口':'没有符合条件的成交'}</div>}</section>
+ <p>按所选周期及最小成交金额统计全部已观察成交，净差额不代表外部资金流。</p></div>:<div className="empty">{!data?'等待窗口统计':!f?'统计不可用':'没有符合条件的成交'}</div>}</section>
 }
 
 export function SystemPanel({status}:{status:Status}){
